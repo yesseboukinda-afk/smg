@@ -1,0 +1,20 @@
+{
+  "name": "smg-saas",
+  "private": true,
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "dev": "PORT=4001 OLLAMA_BASE_URL=http://127.0.0.1:11435 concurrently -n OLLAMA,API,WEB -c green,blue,magenta \"npm run ollama:serve\" \"npm run dev -w apps/api\" \"npm run dev -w apps/web\"",
+    "start:all": "npm run dev",
+    "ollama:serve": "OLLAMA_HOST=127.0.0.1:11435 OLLAMA_MODELS=$PWD/Ollama/data/.ollama/models ./Ollama/ollama serve",
+    "build": "npm run build -w apps/api && npm run build -w apps/web",
+    "db:migrate": "npm run prisma:migrate -w apps/api",
+    "db:seed": "npm run prisma:seed -w apps/api",
+    "db:studio": "npm run prisma:studio -w apps/api"
+  },
+  "devDependencies": {
+    "concurrently": "^9.2.5"
+  }
+}

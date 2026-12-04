@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 800" width="800" height="800" role="img" aria-label="SMG – SaaS Multiservice Gabon">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#15375F"/>
+      <stop offset="1" stop-color="#0C2140"/>
+    </linearGradient>
+  </defs>
+  <circle cx="400" cy="400" r="380" fill="url(#bg)"/>
+  <g fill="none" stroke-width="36" stroke-linecap="round">
+    <path d="M352.7 63.4 A340 340 0 0 0 105.6 570" stroke="#3A75C4"/>
+    <path d="M400 60 A340 340 0 0 1 694.4 570" stroke="#009E60"/>
+    <path d="M664.2 613.9 A340 340 0 0 1 135.8 613.9" stroke="#FCD116"/>
+  </g>
+  <rect x="224" y="224" width="160" height="160" rx="42" fill="#009E60"/>
+  <rect x="416" y="224" width="160" height="160" rx="42" fill="#FCD116"/>
+  <rect x="224" y="416" width="160" height="160" rx="42" fill="#3A75C4"/>
+  <rect x="416" y="416" width="160" height="160" rx="42" fill="#FFFFFF"/>
+  <path d="M496 476V516M476 496H516" stroke="#0C2140" stroke-width="24" stroke-linecap="round"/>
+  <circle cx="400" cy="400" r="52" fill="#0C2140"/>
+  <circle cx="400" cy="400" r="26" fill="#FFFFFF"/>
+</svg>

@@ -1,0 +1,9 @@
+node_modules/
+dist/
+coverage/
+Ollama/
+.env
+.env.*
+!.env.example
+.DS_Store
+*.log

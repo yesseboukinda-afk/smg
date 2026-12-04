@@ -4,7 +4,6 @@
     "api": {
       "root": "apps/api",
       "framework": "express",
-      "installCommand": "npm ci --include=dev",
       "buildCommand": "npm run prisma:generate && npm run build"
     },
     "web": {

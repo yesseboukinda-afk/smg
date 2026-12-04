@@ -1,4 +1,4 @@
-import { PrismaClient, RoleCode, ModuleScope, ModuleStatus } from '@prisma/client';
+import { PrismaClient, RoleCode, ModuleScope, ModuleStatus } from '../src/generated/prisma/client.js';
 import bcrypt from 'bcryptjs';
 import { PrismaPg } from '@prisma/adapter-pg';
 

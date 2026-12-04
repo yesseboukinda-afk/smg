@@ -7,7 +7,7 @@ import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import { z } from 'zod';
 import { randomUUID } from 'node:crypto';
-import { Prisma, PrismaClient, RoleCode } from '@prisma/client';
+import { Prisma, PrismaClient, RoleCode } from './generated/prisma/client.js';
 import { PrismaPg } from '@prisma/adapter-pg';
 
 const app = express();

@@ -7,7 +7,8 @@ import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import { z } from 'zod';
 import { randomUUID } from 'node:crypto';
-import { Prisma, PrismaClient, RoleCode } from './generated/prisma/client.js';
+import { PrismaClient } from './generated/prisma/client.js';
+import { RoleCode } from './generated/prisma/enums.js';
 import { PrismaPg } from '@prisma/adapter-pg';
 
 const app = express();
@@ -82,6 +83,10 @@ const ollamaChatResponseSchema = z.object({
 
 function signAccess(user: AuthUser) {
   return jwt.sign(user, accessSecret, { expiresIn: '15m' });
+}
+
+function isUniqueConstraintError(error: unknown): error is Error & { code: 'P2002'; meta?: { target?: unknown } } {
+  return error instanceof Error && 'code' in error && error.code === 'P2002';
 }
 
 function requireAuth(req: express.Request, res: express.Response, next: express.NextFunction) {
@@ -199,7 +204,7 @@ app.post('/api/auth/register', async (req, res) => {
     res.status(201);
     return establishSession(user, res);
   } catch (error) {
-    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
+    if (isUniqueConstraintError(error)) {
       const target = error.meta?.target;
       const emailConflict = Array.isArray(target)
         ? target.includes('email')

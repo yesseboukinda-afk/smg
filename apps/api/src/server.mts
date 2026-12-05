@@ -68,6 +68,94 @@ type DynamicField = {
   options?: string[];
 };
 
+const moduleRoleSchema = z.enum(['OWNER', 'MANAGER', 'EMPLOYEE', 'CLIENT_FINAL']);
+type ModuleRole = z.infer<typeof moduleRoleSchema>;
+
+type WorkflowStatus = { key: string; label: string };
+type WorkflowTransition = { from: string; to: string; roles: ModuleRole[] };
+type ModuleWorkflow = {
+  statuses: WorkflowStatus[];
+  transitions: WorkflowTransition[];
+  recordPermissions: {
+    create: ModuleRole[];
+    update: ModuleRole[];
+    delete: ModuleRole[];
+  };
+  notifications: { onCreate: boolean; onStatusChange: boolean };
+};
+
+const defaultStatuses: WorkflowStatus[] = [
+  { key: 'NOUVEAU', label: 'Nouveau' },
+  { key: 'EN_COURS', label: 'En cours' },
+  { key: 'TERMINE', label: 'Terminé' }
+];
+const defaultRecordRoles: ModuleRole[] = ['OWNER', 'MANAGER', 'EMPLOYEE'];
+const defaultModulePermissions: ModuleWorkflow['recordPermissions'] = {
+  create: defaultRecordRoles,
+  update: defaultRecordRoles,
+  delete: ['OWNER', 'MANAGER']
+};
+const defaultNotifications = { onCreate: true, onStatusChange: true };
+
+const moduleWorkflowSchema = z.object({
+  statuses: z.array(z.object({
+    key: z.string().regex(/^[A-Z][A-Z0-9_]{1,39}$/),
+    label: z.string().trim().min(1).max(60)
+  })).min(1).max(20).optional(),
+  transitions: z.array(z.object({
+    from: z.string(),
+    to: z.string(),
+    roles: z.array(moduleRoleSchema).max(4)
+  })).max(380).optional(),
+  recordPermissions: z.object({
+    create: z.array(moduleRoleSchema).max(4),
+    update: z.array(moduleRoleSchema).max(4),
+    delete: z.array(moduleRoleSchema).max(4)
+  }).optional(),
+  notifications: z.object({
+    onCreate: z.boolean(),
+    onStatusChange: z.boolean()
+  }).optional()
+}).superRefine((workflow, context) => {
+  const statuses = workflow.statuses ?? defaultStatuses;
+  const transitions = workflow.transitions ?? defaultTransitions(statuses);
+  const statusKeys = new Set<string>();
+  for (const [index, status] of statuses.entries()) {
+    if (statusKeys.has(status.key)) {
+      context.addIssue({ code: 'custom', message: 'Identifiant d’étape dupliqué', path: ['statuses', index, 'key'] });
+    }
+    statusKeys.add(status.key);
+  }
+  const transitionKeys = new Set<string>();
+  for (const [index, transition] of transitions.entries()) {
+    const key = `${transition.from}:${transition.to}`;
+    if (!statusKeys.has(transition.from) || !statusKeys.has(transition.to) || transition.from === transition.to) {
+      context.addIssue({ code: 'custom', message: 'Transition entre étapes invalide', path: ['transitions', index] });
+    }
+    if (transitionKeys.has(key)) {
+      context.addIssue({ code: 'custom', message: 'Transition dupliquée', path: ['transitions', index] });
+    }
+    transitionKeys.add(key);
+  }
+});
+
+function defaultTransitions(statuses: WorkflowStatus[]): WorkflowTransition[] {
+  return statuses.flatMap((from) => statuses
+    .filter((to) => to.key !== from.key)
+    .map((to) => ({ from: from.key, to: to.key, roles: defaultRecordRoles })));
+}
+
+function resolveModuleWorkflow(value: unknown): ModuleWorkflow {
+  const parsed = moduleWorkflowSchema.safeParse(value ?? {});
+  if (!parsed.success) throw new Error('La configuration du workflow de ce module est invalide');
+  return {
+    statuses: parsed.data.statuses ?? defaultStatuses,
+    transitions: parsed.data.transitions ?? defaultTransitions(parsed.data.statuses ?? defaultStatuses),
+    recordPermissions: parsed.data.recordPermissions ?? defaultModulePermissions,
+    notifications: parsed.data.notifications ?? defaultNotifications
+  };
+}
+
 const fieldSchema = z.object({
   key: z.string().regex(/^[a-z][a-z0-9_]{1,39}$/),
   label: z.string().min(1).max(60),
@@ -83,7 +171,8 @@ const createModuleSchema = z.object({
   description: z.string().trim().max(240).optional().default(''),
   icon: z.string().regex(/^[A-Za-z][A-Za-z0-9]{0,30}$/).default('PanelsTopLeft'),
   color: z.string().regex(/^#[0-9A-Fa-f]{6}$/).default('#009E60'),
-  fields: z.array(fieldSchema).min(1).max(40)
+  fields: z.array(fieldSchema).min(1).max(40),
+  workflow: moduleWorkflowSchema.optional()
 }).superRefine((value, context) => {
   const keys = value.fields.map((field) => field.key);
   if (new Set(keys).size !== keys.length) {
@@ -304,35 +393,49 @@ app.patch('/api/tenant/setup/skip', requireAuth, async (_req, res) => {
 
 app.get('/api/modules/catalogue', requireAuth, async (_req, res) => {
   const user = res.locals.user as AuthUser;
-  const isModuleAdmin = user.role === RoleCode.OWNER
-    || user.role === RoleCode.MANAGER
-    || user.role === RoleCode.SUPER_ADMIN;
   const modules = await prisma.moduleDefinition.findMany({
     where: {
       status: 'PUBLISHED',
-      OR: [{ scope: 'GLOBAL' }, { scope: 'TENANT', tenantId: user.tenantId }]
+      OR: user.role === RoleCode.SUPER_ADMIN
+        ? [{ scope: 'GLOBAL' }, { scope: 'TENANT' }]
+        : [{ scope: 'GLOBAL' }, { scope: 'TENANT', tenantId: user.tenantId }]
     },
     include: {
-      tenantModules: {
-        where: { tenantId: user.tenantId },
-        select: { active: true }
-      },
-      accessRequests: {
+      subscriptions: {
         where: { tenantId: user.tenantId, userId: user.sub },
-        select: { status: true }
+        select: { active: true }
       }
     },
     orderBy: { name: 'asc' }
   });
   res.json({ data: modules.map((module) => {
     const definition = module.definition as { description?: string; fields?: DynamicField[] };
+    const workflow = resolveModuleWorkflow(definition);
+    const canManage = isModuleAdmin(user, module);
+    const parsedRole = moduleRoleSchema.safeParse(user.role);
+    const role = parsedRole.success ? parsedRole.data : null;
+    const hasSubscription = module.subscriptions[0]?.active ?? false;
+    const active = hasSubscription || (user.role === RoleCode.SUPER_ADMIN && canAccessModuleData(user, module));
     return {
       slug: module.slug,
       name: module.name,
       icon: module.icon,
       color: module.color,
-      active: module.tenantModules[0]?.active ?? false,
-      accessStatus: isModuleAdmin ? 'ADMIN' : module.accessRequests[0]?.status ?? 'NONE',
+      active,
+      canManage,
+      canOpen: active,
+      canCreate: canManage || (role !== null && workflow.recordPermissions.create.includes(role)),
+      canUpdate: canManage || (role !== null && workflow.recordPermissions.update.includes(role)),
+      canDelete: canManage || (role !== null && workflow.recordPermissions.delete.includes(role)),
+      statuses: workflow.statuses,
+      transitions: canManage
+        ? workflow.transitions
+        : role === null ? [] : workflow.transitions.filter((transition) => transition.roles.includes(role)),
+      canChangeStatus: canManage || (role !== null && workflow.transitions.some((transition) =>
+        transition.roles.includes(role)
+      )
+      ),
+      notifications: workflow.notifications,
       scope: module.scope,
       description: definition.description ?? '',
       fields: definition.fields ?? []
@@ -342,19 +445,18 @@ app.get('/api/modules/catalogue', requireAuth, async (_req, res) => {
 
 app.post('/api/modules', requireAuth, async (req, res) => {
   const user = res.locals.user as AuthUser;
-  if (user.role !== RoleCode.OWNER && user.role !== RoleCode.SUPER_ADMIN) {
-    return res.status(403).json({ message: 'Seul le propriétaire peut créer un module' });
-  }
   const parsed = createModuleSchema.safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ message: 'Vérifiez les informations du module', errors: parsed.error.flatten() });
 
   const tenant = await prisma.tenant.findUnique({ where: { id: user.tenantId }, select: { slug: true } });
   if (!tenant) return res.status(404).json({ message: 'Compte introuvable' });
   const baseSlug = parsed.data.name.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40);
-  const slug = `${baseSlug}-${tenant.slug.slice(0, 20)}-${user.tenantId.slice(-6)}`;
+  const slug = `${baseSlug}-${tenant.slug.slice(0, 20)}-${user.tenantId.slice(-6)}-${randomUUID().slice(0, 8)}`;
+  const workflow = resolveModuleWorkflow(parsed.data.workflow);
   const definition = {
     description: parsed.data.description,
     fields: parsed.data.fields,
+    ...workflow,
     entities: [{ slug: 'main', name: parsed.data.name }],
     version: 1
   };
@@ -366,10 +468,12 @@ app.post('/api/modules', requireAuth, async (req, res) => {
       color: parsed.data.color,
       scope: 'TENANT',
       tenantId: user.tenantId,
+      createdById: user.sub,
+      adminUserId: user.sub,
       status: 'PUBLISHED',
       definition,
       versions: { create: { version: 1, definition, publishedAt: new Date() } },
-      tenantModules: { create: { tenantId: user.tenantId, active: true } }
+      subscriptions: { create: { tenantId: user.tenantId, userId: user.sub, active: true } }
     }
   });
   await prisma.auditLog.create({
@@ -381,6 +485,15 @@ app.post('/api/modules', requireAuth, async (req, res) => {
     icon: module.icon,
     color: module.color,
     active: true,
+    canManage: true,
+    canOpen: true,
+    canCreate: true,
+    canUpdate: true,
+    canDelete: true,
+    canChangeStatus: true,
+    statuses: workflow.statuses,
+    transitions: workflow.transitions,
+    notifications: workflow.notifications,
     scope: module.scope,
     description: parsed.data.description,
     fields: parsed.data.fields
@@ -410,47 +523,75 @@ function validateDynamicRecord(fields: DynamicField[], data: unknown): string[] 
   return errors;
 }
 
-async function findActiveModule(tenantId: string, slug: string) {
-  const module = await prisma.moduleDefinition.findFirst({
-    where: { slug, status: 'PUBLISHED', OR: [{ scope: 'GLOBAL' }, { scope: 'TENANT', tenantId }] },
-    include: { tenantModules: { where: { tenantId, active: true }, select: { id: true } } }
-  });
-  return module && module.tenantModules.length ? module : null;
-}
-
-async function findPublishedModule(tenantId: string, slug: string) {
+async function findPublishedModule(user: AuthUser, slug: string) {
   return prisma.moduleDefinition.findFirst({
-    where: { slug, status: 'PUBLISHED', OR: [{ scope: 'GLOBAL' }, { scope: 'TENANT', tenantId }] }
+    where: {
+      slug,
+      status: 'PUBLISHED',
+      OR: user.role === RoleCode.SUPER_ADMIN
+        ? [{ scope: 'GLOBAL' }, { scope: 'TENANT' }]
+        : [{ scope: 'GLOBAL' }, { scope: 'TENANT', tenantId: user.tenantId }]
+    }
   });
 }
 
-function isModuleAdmin(user: AuthUser) {
-  return user.role === RoleCode.OWNER
-    || user.role === RoleCode.MANAGER
-    || user.role === RoleCode.SUPER_ADMIN;
+function isModuleAdmin(user: AuthUser, module: { adminUserId: string | null }) {
+  return user.role === RoleCode.SUPER_ADMIN || module.adminUserId === user.sub;
 }
 
-async function hasModuleAccess(user: AuthUser, moduleId: string) {
-  if (isModuleAdmin(user)) return true;
-  const accessRequest = await prisma.moduleAccessRequest.findUnique({
+function canAccessModuleData(user: AuthUser, module: { scope: string; tenantId: string | null }) {
+  return module.scope === 'GLOBAL' || module.tenantId === user.tenantId;
+}
+
+async function hasModuleAccess(user: AuthUser, module: { id: string; adminUserId: string | null }) {
+  if (user.role === RoleCode.SUPER_ADMIN) return true;
+  const subscription = await prisma.userModuleSubscription.findUnique({
     where: {
       tenantId_userId_moduleId: {
         tenantId: user.tenantId,
         userId: user.sub,
-        moduleId
+        moduleId: module.id
       }
     },
-    select: { status: true }
+    select: { active: true }
   });
-  return accessRequest?.status === 'APPROVED';
+  return subscription?.active === true;
+}
+
+function canManageModuleRecords(
+  user: AuthUser,
+  module: { adminUserId: string | null; definition: unknown },
+  operation: keyof ModuleWorkflow['recordPermissions']
+) {
+  if (isModuleAdmin(user, module)) return true;
+  const role = moduleRoleSchema.safeParse(user.role);
+  if (!role.success) return false;
+  const definition = module.definition as { [key: string]: unknown };
+  const workflow = resolveModuleWorkflow(definition);
+  return workflow.recordPermissions[operation].includes(role.data);
+}
+
+function canTransitionModuleRecord(
+  user: AuthUser,
+  module: { adminUserId: string | null; definition: unknown },
+  from: string,
+  to: string
+) {
+  if (isModuleAdmin(user, module)) return true;
+  const role = moduleRoleSchema.safeParse(user.role);
+  if (!role.success) return false;
+  const workflow = resolveModuleWorkflow(module.definition);
+  return workflow.transitions.some((transition) =>
+    transition.from === from && transition.to === to && transition.roles.includes(role.data)
+  );
 }
 
 app.post('/api/modules/:slug/access-requests', requireAuth, async (req, res) => {
   const user = res.locals.user as AuthUser;
-  if (isModuleAdmin(user)) return res.status(400).json({ message: 'Vous avez déjà accès à ce module.' });
   const slug = Array.isArray(req.params.slug) ? req.params.slug[0] : req.params.slug;
-  const module = await findActiveModule(user.tenantId, slug);
-  if (!module) return res.status(404).json({ message: 'Module inactif ou introuvable' });
+  const module = await findPublishedModule(user, slug);
+  if (!module) return res.status(404).json({ message: 'Module introuvable' });
+  if (isModuleAdmin(user, module)) return res.status(400).json({ message: 'Vous administrez déjà ce module.' });
 
   const existing = await prisma.moduleAccessRequest.findUnique({
     where: {
@@ -489,10 +630,10 @@ app.post('/api/modules/:slug/access-requests', requireAuth, async (req, res) => 
 
 app.get('/api/modules/:slug/access-requests', requireAuth, async (req, res) => {
   const user = res.locals.user as AuthUser;
-  if (!isModuleAdmin(user)) return res.status(403).json({ message: 'Action réservée au propriétaire ou au responsable.' });
   const slug = Array.isArray(req.params.slug) ? req.params.slug[0] : req.params.slug;
-  const module = await findActiveModule(user.tenantId, slug);
-  if (!module) return res.status(404).json({ message: 'Module inactif ou introuvable' });
+  const module = await findPublishedModule(user, slug);
+  if (!module) return res.status(404).json({ message: 'Module introuvable' });
+  if (!isModuleAdmin(user, module)) return res.status(403).json({ message: 'Action réservée à l’administrateur du module.' });
 
   const accessRequests = await prisma.moduleAccessRequest.findMany({
     where: { tenantId: user.tenantId, moduleId: module.id },
@@ -504,14 +645,14 @@ app.get('/api/modules/:slug/access-requests', requireAuth, async (req, res) => {
 
 app.patch('/api/modules/:slug/access-requests/:requestId', requireAuth, async (req, res) => {
   const user = res.locals.user as AuthUser;
-  if (!isModuleAdmin(user)) return res.status(403).json({ message: 'Action réservée au propriétaire ou au responsable.' });
   const parsed = z.object({ status: z.enum(['APPROVED', 'REJECTED']) }).safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ message: 'Statut de décision invalide.' });
 
   const slug = Array.isArray(req.params.slug) ? req.params.slug[0] : req.params.slug;
   const requestId = Array.isArray(req.params.requestId) ? req.params.requestId[0] : req.params.requestId;
-  const module = await findActiveModule(user.tenantId, slug);
-  if (!module) return res.status(404).json({ message: 'Module inactif ou introuvable' });
+  const module = await findPublishedModule(user, slug);
+  if (!module) return res.status(404).json({ message: 'Module introuvable' });
+  if (!isModuleAdmin(user, module)) return res.status(403).json({ message: 'Action réservée à l’administrateur du module.' });
 
   const accessRequest = await prisma.moduleAccessRequest.findFirst({
     where: { id: requestId, tenantId: user.tenantId, moduleId: module.id },
@@ -541,13 +682,42 @@ app.patch('/api/modules/:slug/access-requests/:requestId', requireAuth, async (r
   return res.json({ id: accessRequest.id, status: parsed.data.status });
 });
 
+async function notifyModuleSubscribers(
+  tenantId: string,
+  actorId: string,
+  module: { id: string },
+  title: string,
+  message: string
+) {
+  const subscriptions = await prisma.userModuleSubscription.findMany({
+    where: { tenantId, moduleId: module.id, active: true },
+    select: { userId: true }
+  });
+  const recipients = new Set(subscriptions.map((subscription) => subscription.userId));
+  recipients.delete(actorId);
+  if (recipients.size === 0) return;
+
+  await prisma.notification.createMany({
+    data: [...recipients].map((userId) => ({
+      tenantId,
+      userId,
+      moduleId: module.id,
+      title,
+      message
+    }))
+  });
+}
+
 app.get('/api/modules/:slug/records', requireAuth, async (req, res) => {
   const user = res.locals.user as AuthUser;
   const slug = Array.isArray(req.params.slug) ? req.params.slug[0] : req.params.slug;
-  const module = await findActiveModule(user.tenantId, slug);
-  if (!module) return res.status(404).json({ message: 'Module inactif ou introuvable' });
-  if (!await hasModuleAccess(user, module.id)) {
-    return res.status(403).json({ message: 'Demandez l’accès au module et attendez son approbation.' });
+  const module = await findPublishedModule(user, slug);
+  if (!module) return res.status(404).json({ message: 'Module introuvable' });
+  if (!canAccessModuleData(user, module)) {
+    return res.status(403).json({ message: 'Les données de cet espace restent privées à ses utilisateurs.' });
+  }
+  if (!await hasModuleAccess(user, module)) {
+    return res.status(403).json({ message: 'Ajoutez ce module à votre espace pour y accéder.' });
   }
   const records = await prisma.moduleRecord.findMany({
     where: { tenantId: user.tenantId, moduleId: module.id, deletedAt: null },
@@ -560,19 +730,31 @@ app.get('/api/modules/:slug/records', requireAuth, async (req, res) => {
 app.post('/api/modules/:slug/records', requireAuth, async (req, res) => {
   const user = res.locals.user as AuthUser;
   const slug = Array.isArray(req.params.slug) ? req.params.slug[0] : req.params.slug;
-  const module = await findActiveModule(user.tenantId, slug);
-  if (!module) return res.status(404).json({ message: 'Module inactif ou introuvable' });
-  if (!isModuleAdmin(user)) return res.status(403).json({ message: 'Cet accès est en lecture seule.' });
+  const module = await findPublishedModule(user, slug);
+  if (!module) return res.status(404).json({ message: 'Module introuvable' });
+  if (!canAccessModuleData(user, module)) {
+    return res.status(403).json({ message: 'Les données de cet espace restent privées à ses utilisateurs.' });
+  }
+  if (!await hasModuleAccess(user, module)) {
+    return res.status(403).json({ message: 'Ajoutez ce module à votre espace pour y accéder.' });
+  }
+  if (!canManageModuleRecords(user, module, 'create')) {
+    return res.status(403).json({ message: 'Vous ne pouvez pas ajouter d’éléments dans ce module.' });
+  }
   const definition = module.definition as { fields?: DynamicField[] };
   const fields = definition.fields ?? [];
   const errors = validateDynamicRecord(fields, req.body?.data);
   if (errors.length) return res.status(400).json({ message: errors.join('. ') });
+  const workflow = resolveModuleWorkflow(definition);
   const record = await prisma.moduleRecord.create({
-    data: { tenantId: user.tenantId, moduleId: module.id, data: req.body.data }
+    data: { tenantId: user.tenantId, moduleId: module.id, data: req.body.data, status: workflow.statuses[0].key }
   });
   await prisma.auditLog.create({
     data: { tenantId: user.tenantId, userId: user.sub, action: 'CREATE_MODULE_RECORD', entity: 'module_record', entityId: record.id, ipAddress: req.ip }
   });
+  if (workflow.notifications.onCreate) {
+    await notifyModuleSubscribers(user.tenantId, user.sub, module, module.name, 'Un nouvel élément a été ajouté.');
+  }
   res.status(201).json(record);
 });
 
@@ -580,29 +762,78 @@ app.patch('/api/modules/:slug/records/:recordId', requireAuth, async (req, res) 
   const user = res.locals.user as AuthUser;
   const slug = Array.isArray(req.params.slug) ? req.params.slug[0] : req.params.slug;
   const recordId = Array.isArray(req.params.recordId) ? req.params.recordId[0] : req.params.recordId;
-  const module = await findActiveModule(user.tenantId, slug);
-  if (!module) return res.status(404).json({ message: 'Module inactif ou introuvable' });
-  if (!isModuleAdmin(user)) return res.status(403).json({ message: 'Cet accès est en lecture seule.' });
+  const parsed = z.object({
+    data: z.record(z.string(), z.unknown()).optional(),
+    status: z.string().regex(/^[A-Z][A-Z0-9_]{1,39}$/).optional()
+  }).strict().safeParse(req.body);
+  if (!parsed.success || (parsed.data.data === undefined && parsed.data.status === undefined)) {
+    return res.status(400).json({ message: 'Aucune modification valide à enregistrer.' });
+  }
 
-  const errors = validateDynamicRecord(
-    (module.definition as { fields?: DynamicField[] }).fields ?? [],
-    req.body?.data
-  );
-  if (errors.length) return res.status(400).json({ message: errors.join('. ') });
+  const module = await findPublishedModule(user, slug);
+  if (!module) return res.status(404).json({ message: 'Module introuvable' });
+  if (!canAccessModuleData(user, module)) {
+    return res.status(403).json({ message: 'Les données de cet espace restent privées à ses utilisateurs.' });
+  }
+  if (!await hasModuleAccess(user, module)) {
+    return res.status(403).json({ message: 'Ajoutez ce module à votre espace pour y accéder.' });
+  }
+
+  if (parsed.data.data !== undefined) {
+    if (!canManageModuleRecords(user, module, 'update')) {
+      return res.status(403).json({ message: 'Vous ne pouvez pas modifier les éléments de ce module.' });
+    }
+    const errors = validateDynamicRecord(
+      (module.definition as { fields?: DynamicField[] }).fields ?? [],
+      parsed.data.data
+    );
+    if (errors.length) return res.status(400).json({ message: errors.join('. ') });
+  }
 
   const existing = await prisma.moduleRecord.findFirst({
     where: { id: recordId, tenantId: user.tenantId, moduleId: module.id, deletedAt: null },
-    select: { id: true }
+    select: { id: true, status: true }
   });
   if (!existing) return res.status(404).json({ message: 'Enregistrement introuvable' });
 
+  const workflow = resolveModuleWorkflow(module.definition);
+  const nextStatus = parsed.data.status;
+  if (nextStatus && nextStatus !== existing.status) {
+    if (!workflow.statuses.some((status) => status.key === nextStatus)) {
+      return res.status(400).json({ message: 'Cette étape n’existe pas dans le workflow du module.' });
+    }
+    if (!canTransitionModuleRecord(user, module, existing.status, nextStatus)) {
+      return res.status(403).json({ message: 'Votre rôle ne peut pas effectuer cette transition.' });
+    }
+  }
+
   const record = await prisma.moduleRecord.update({
     where: { id: existing.id },
-    data: { data: req.body.data }
+    data: {
+      ...(parsed.data.data === undefined ? {} : { data: req.body.data }),
+      ...(nextStatus === undefined ? {} : { status: nextStatus })
+    }
   });
   await prisma.auditLog.create({
-    data: { tenantId: user.tenantId, userId: user.sub, action: 'UPDATE_MODULE_RECORD', entity: 'module_record', entityId: record.id, ipAddress: req.ip }
+    data: {
+      tenantId: user.tenantId,
+      userId: user.sub,
+      action: nextStatus && nextStatus !== existing.status ? 'CHANGE_MODULE_RECORD_STATUS' : 'UPDATE_MODULE_RECORD',
+      entity: 'module_record',
+      entityId: record.id,
+      ipAddress: req.ip
+    }
   });
+  if (nextStatus && nextStatus !== existing.status && workflow.notifications.onStatusChange) {
+    const targetLabel = workflow.statuses.find((status) => status.key === nextStatus)?.label ?? nextStatus;
+    await notifyModuleSubscribers(
+      user.tenantId,
+      user.sub,
+      module,
+      module.name,
+      `Un élément est passé à l’étape « ${targetLabel} ».`
+    );
+  }
   return res.json(record);
 });
 
@@ -610,9 +841,17 @@ app.delete('/api/modules/:slug/records/:recordId', requireAuth, async (req, res)
   const user = res.locals.user as AuthUser;
   const slug = Array.isArray(req.params.slug) ? req.params.slug[0] : req.params.slug;
   const recordId = Array.isArray(req.params.recordId) ? req.params.recordId[0] : req.params.recordId;
-  const module = await findActiveModule(user.tenantId, slug);
-  if (!module) return res.status(404).json({ message: 'Module inactif ou introuvable' });
-  if (!isModuleAdmin(user)) return res.status(403).json({ message: 'Cet accès est en lecture seule.' });
+  const module = await findPublishedModule(user, slug);
+  if (!module) return res.status(404).json({ message: 'Module introuvable' });
+  if (!canAccessModuleData(user, module)) {
+    return res.status(403).json({ message: 'Les données de cet espace restent privées à ses utilisateurs.' });
+  }
+  if (!await hasModuleAccess(user, module)) {
+    return res.status(403).json({ message: 'Ajoutez ce module à votre espace pour y accéder.' });
+  }
+  if (!canManageModuleRecords(user, module, 'delete')) {
+    return res.status(403).json({ message: 'Vous ne pouvez pas supprimer les éléments de ce module.' });
+  }
 
   const existing = await prisma.moduleRecord.findFirst({
     where: { id: recordId, tenantId: user.tenantId, moduleId: module.id, deletedAt: null },
@@ -632,28 +871,80 @@ app.delete('/api/modules/:slug/records/:recordId', requireAuth, async (req, res)
 
 app.patch('/api/modules/:slug/activate', requireAuth, async (req, res) => {
   const user = res.locals.user as AuthUser;
-  if (!isModuleAdmin(user)) return res.status(403).json({ message: 'Action réservée au propriétaire ou au responsable.' });
   const slug = Array.isArray(req.params.slug) ? req.params.slug[0] : req.params.slug;
-  const module = await findPublishedModule(user.tenantId, slug);
+  const module = await findPublishedModule(user, slug);
   if (!module) return res.status(404).json({ message: 'Module introuvable' });
-  const link = await prisma.tenantModule.upsert({
-    where: { tenantId_moduleId: { tenantId: user.tenantId, moduleId: module.id } },
-    update: { active: true },
-    create: { tenantId: user.tenantId, moduleId: module.id, active: true }
+  if (!canAccessModuleData(user, module)) {
+    return res.status(403).json({ message: 'Vous ne pouvez pas vous abonner à un module privé d’un autre espace.' });
+  }
+  const subscription = await prisma.userModuleSubscription.upsert({
+    where: { tenantId_userId_moduleId: { tenantId: user.tenantId, userId: user.sub, moduleId: module.id } },
+    update: { active: true, subscribedAt: new Date(), unsubscribedAt: null },
+    create: { tenantId: user.tenantId, userId: user.sub, moduleId: module.id, active: true }
   });
-  await prisma.auditLog.create({ data: { tenantId: user.tenantId, userId: user.sub, action: 'ACTIVATE_MODULE', entity: 'module', entityId: module.id, ipAddress: req.ip } });
-  res.json({ slug: module.slug, active: link.active });
+  await prisma.auditLog.create({ data: { tenantId: user.tenantId, userId: user.sub, action: 'SUBSCRIBE_MODULE', entity: 'module', entityId: module.id, ipAddress: req.ip } });
+  res.json({ slug: module.slug, active: subscription.active });
 });
 
 app.patch('/api/modules/:slug/deactivate', requireAuth, async (req, res) => {
   const user = res.locals.user as AuthUser;
-  if (!isModuleAdmin(user)) return res.status(403).json({ message: 'Action réservée au propriétaire ou au responsable.' });
   const slug = Array.isArray(req.params.slug) ? req.params.slug[0] : req.params.slug;
-  const module = await findPublishedModule(user.tenantId, slug);
+  const module = await findPublishedModule(user, slug);
   if (!module) return res.status(404).json({ message: 'Module introuvable' });
-  await prisma.tenantModule.updateMany({ where: { tenantId: user.tenantId, moduleId: module.id }, data: { active: false } });
-  await prisma.auditLog.create({ data: { tenantId: user.tenantId, userId: user.sub, action: 'DEACTIVATE_MODULE', entity: 'module', entityId: module.id, ipAddress: req.ip } });
+  if (!canAccessModuleData(user, module)) {
+    return res.status(403).json({ message: 'Vous ne pouvez pas vous désabonner d’un module privé d’un autre espace.' });
+  }
+  await prisma.userModuleSubscription.upsert({
+    where: { tenantId_userId_moduleId: { tenantId: user.tenantId, userId: user.sub, moduleId: module.id } },
+    update: { active: false, unsubscribedAt: new Date() },
+    create: {
+      tenantId: user.tenantId,
+      userId: user.sub,
+      moduleId: module.id,
+      active: false,
+      unsubscribedAt: new Date()
+    }
+  });
+  await prisma.auditLog.create({ data: { tenantId: user.tenantId, userId: user.sub, action: 'UNSUBSCRIBE_MODULE', entity: 'module', entityId: module.id, ipAddress: req.ip } });
   res.json({ slug: module.slug, active: false });
+});
+
+app.get('/api/notifications', requireAuth, async (_req, res) => {
+  const user = res.locals.user as AuthUser;
+  const [notifications, unreadCount] = await Promise.all([
+    prisma.notification.findMany({
+      where: { tenantId: user.tenantId, userId: user.sub },
+      include: { module: { select: { name: true } } },
+      orderBy: { createdAt: 'desc' },
+      take: 50
+    }),
+    prisma.notification.count({
+      where: { tenantId: user.tenantId, userId: user.sub, readAt: null }
+    })
+  ]);
+  res.json({
+    data: notifications.map(({ module, ...notification }) => ({
+      ...notification,
+      moduleName: module?.name ?? null
+    })),
+    unreadCount
+  });
+});
+
+app.patch('/api/notifications/:notificationId/read', requireAuth, async (req, res) => {
+  const user = res.locals.user as AuthUser;
+  const notificationId = Array.isArray(req.params.notificationId)
+    ? req.params.notificationId[0]
+    : req.params.notificationId;
+  const notification = await prisma.notification.findFirst({
+    where: { id: notificationId, tenantId: user.tenantId, userId: user.sub },
+    select: { id: true, readAt: true }
+  });
+  if (!notification) return res.status(404).json({ message: 'Notification introuvable' });
+  if (notification.readAt === null) {
+    await prisma.notification.update({ where: { id: notification.id }, data: { readAt: new Date() } });
+  }
+  res.json({ id: notification.id, read: true });
 });
 
 app.get('/api/dashboard', requireAuth, async (_req, res) => {

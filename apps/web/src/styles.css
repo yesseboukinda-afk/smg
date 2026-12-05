@@ -1,14 +1,26 @@
 @import "tailwindcss";
 
+@theme {
+  --color-brand: #e0033a;
+  --color-brand-hover: #bd002f;
+  --color-brand-strong: #a9002b;
+  --color-brand-soft: #fff0f3;
+  --color-accent: #ee7d08;
+  --color-accent-strong: #a44e00;
+  --color-accent-soft: #fff3e6;
+  --color-ink: #27141a;
+  --color-surface: #fcf7f7;
+}
+
 :root {
   font-family: Inter, ui-sans-serif, system-ui, sans-serif;
-  color: #17211b;
-  background: #f4f7f5;
+  color: var(--color-ink);
+  background: var(--color-surface);
   font-synthesis: none;
   text-rendering: optimizeLegibility;
 }
 
-body { margin: 0; min-width: 320px; min-height: 100vh; }
+body { margin: 0; min-width: 0; min-height: 100vh; }
 button, input { font: inherit; }
 
 @keyframes form-enter {

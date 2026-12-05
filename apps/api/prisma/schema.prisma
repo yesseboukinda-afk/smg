@@ -61,8 +61,10 @@ model Tenant {
   branches     Branch[]
   users        User[]
   modules      TenantModule[]
+  moduleSubscriptions UserModuleSubscription[]
   moduleAccessRequests ModuleAccessRequest[]
   records      ModuleRecord[]
+  notifications Notification[]
   subscription Subscription?
   auditLogs    AuditLog[]
   createdAt    DateTime        @default(now())
@@ -111,7 +113,11 @@ model User {
   refreshHash  String?
   tenant       Tenant    @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   branch       Branch?   @relation(fields: [branchId], references: [id])
+  createdModules ModuleDefinition[] @relation("ModuleCreator")
+  administeredModules ModuleDefinition[] @relation("ModuleAdministrator")
+  moduleSubscriptions UserModuleSubscription[]
   moduleAccessRequests ModuleAccessRequest[]
+  notifications Notification[]
   createdAt    DateTime  @default(now())
   updatedAt    DateTime  @updatedAt
   @@index([tenantId, roleCode])
@@ -133,14 +139,20 @@ model ModuleDefinition {
   name      String
   scope     ModuleScope
   tenantId  String?
+  createdById String?
+  adminUserId String?
   status    ModuleStatus @default(DRAFT)
   icon      String?
   color     String?
   definition Json
+  creator   User? @relation("ModuleCreator", fields: [createdById], references: [id], onDelete: SetNull)
+  admin     User? @relation("ModuleAdministrator", fields: [adminUserId], references: [id], onDelete: SetNull)
   versions  ModuleVersion[]
   tenantModules TenantModule[]
+  subscriptions UserModuleSubscription[]
   accessRequests ModuleAccessRequest[]
   records      ModuleRecord[]
+  notifications Notification[]
   createdAt DateTime     @default(now())
   updatedAt DateTime     @updatedAt
   @@index([tenantId])
@@ -191,6 +203,23 @@ model ModuleAccessRequest {
   @@map("module_access_requests")
 }
 
+model UserModuleSubscription {
+  id           String           @id @default(cuid())
+  tenantId     String
+  userId       String
+  moduleId     String
+  active       Boolean          @default(true)
+  subscribedAt DateTime         @default(now())
+  unsubscribedAt DateTime?
+  tenant       Tenant           @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  user         User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  module       ModuleDefinition @relation(fields: [moduleId], references: [id], onDelete: Cascade)
+
+  @@unique([tenantId, userId, moduleId])
+  @@index([tenantId, moduleId, active])
+  @@map("user_module_subscriptions")
+}
+
 model ModuleRecord {
   id        String           @id @default(cuid())
   tenantId  String
@@ -206,6 +235,23 @@ model ModuleRecord {
   @@index([tenantId, moduleId, createdAt])
   @@index([moduleId, status])
   @@map("module_records")
+}
+
+model Notification {
+  id        String           @id @default(cuid())
+  tenantId  String
+  userId    String
+  moduleId  String?
+  title     String
+  message   String
+  readAt    DateTime?
+  createdAt DateTime         @default(now())
+  tenant    Tenant           @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  user      User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  module    ModuleDefinition? @relation(fields: [moduleId], references: [id], onDelete: SetNull)
+
+  @@index([userId, readAt, createdAt])
+  @@map("notifications")
 }
 
 model AuditLog {

@@ -7,9 +7,32 @@ import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import { z } from 'zod';
 import { randomUUID } from 'node:crypto';
-import { PrismaClient } from './generated/prisma/client.js';
-import { RoleCode } from './generated/prisma/enums.js';
+import type { RoleCode as RoleCodeType } from './generated/prisma/enums.js';
 import { PrismaPg } from '@prisma/adapter-pg';
+
+type GeneratedClientModule = typeof import('./generated/prisma/client.js');
+type RuntimeClientModule = {
+  PrismaClient?: GeneratedClientModule['PrismaClient'];
+  default?: { PrismaClient?: GeneratedClientModule['PrismaClient'] };
+};
+const generatedClientModule: RuntimeClientModule = await import('./generated/prisma/client.js');
+const PrismaClient = generatedClientModule.PrismaClient ?? generatedClientModule.default?.PrismaClient;
+if (!PrismaClient) throw new Error('Generated Prisma client does not expose PrismaClient');
+
+type GeneratedEnumsModule = typeof import('./generated/prisma/enums.js');
+type RuntimeEnumsModule = {
+  RoleCode?: GeneratedEnumsModule['RoleCode'];
+  default?: { RoleCode?: GeneratedEnumsModule['RoleCode'] };
+};
+const generatedEnumsModule: RuntimeEnumsModule = await import('./generated/prisma/enums.js');
+function requireGeneratedExport<T>(value: T | undefined, name: string): T {
+  if (value === undefined) throw new Error(`Generated Prisma module does not expose ${name}`);
+  return value;
+}
+const RoleCode = requireGeneratedExport(
+  generatedEnumsModule.RoleCode ?? generatedEnumsModule.default?.RoleCode,
+  'RoleCode'
+);
 
 const app = express();
 const databaseUrl = process.env.DATABASE_URL;
@@ -28,13 +51,13 @@ app.use(cors({ origin: process.env.WEB_ORIGIN ?? 'http://localhost:5173', creden
 app.use(express.json({ limit: '1mb' }));
 app.use(cookieParser());
 
-type AuthUser = { sub: string; tenantId: string; role: RoleCode };
+type AuthUser = { sub: string; tenantId: string; role: RoleCodeType };
 type SessionUser = {
   id: string;
   name: string;
   email: string;
   tenantId: string;
-  roleCode: RoleCode;
+  roleCode: RoleCodeType;
   tenant?: { name: string; setupCompleted: boolean; setupSkipped: boolean };
 };
 type DynamicField = {

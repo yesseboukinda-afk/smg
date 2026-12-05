@@ -4,7 +4,7 @@
   "type": "module",
   "scripts": {
     "dev": "tsx watch src/server.mts",
-    "build": "tsc && node -e \"require('node:fs').copyFileSync('package.json', 'dist/package.json')\"",
+    "build": "tsc",
     "start": "node dist/server.mjs",
     "test": "vitest run",
     "prisma:generate": "prisma generate",

@@ -349,7 +349,7 @@ export default function App() {
           ? {
             ...currentModule,
             active: result.active,
-            canOpen: result.active || user?.role === 'SUPER_ADMIN'
+            canOpen: result.active || currentModule.canManage || user?.role === 'SUPER_ADMIN'
           }
           : currentModule
       ));
@@ -954,7 +954,7 @@ export default function App() {
                 >
                   {module.name}
                 </button>
-                {module.canOpen && user.role !== 'SUPER_ADMIN' ? (
+                {module.canSubscribe ? (
                   <button
                     type="button"
                     className={`shrink-0 rounded-lg px-2 py-1.5 text-xs font-semibold ${
@@ -967,9 +967,9 @@ export default function App() {
                   >
                     {module.active ? 'Retirer' : 'Ajouter'}
                   </button>
-                ) : (
+                ) : module.canManage ? (
                   <span className="shrink-0 px-2 py-1 text-[10px] font-medium text-slate-400">Admin</span>
-                )}
+                ) : null}
               </div>
             ))}
             {!modulesLoading && modules.length === 0 && (
@@ -1240,7 +1240,7 @@ export default function App() {
                             Ouvrir
                           </button>
                         )}
-                        {module.canOpen && user.role !== 'SUPER_ADMIN' && (
+                        {module.canSubscribe && (
                           <button
                             type="button"
                             className={module.active

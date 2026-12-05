@@ -423,7 +423,8 @@ app.get('/api/modules/catalogue', requireAuth, async (_req, res) => {
       color: module.color,
       active,
       canManage,
-      canOpen: active,
+      canSubscribe: user.role !== RoleCode.SUPER_ADMIN && !canManage,
+      canOpen: active || canManage,
       canCreate: canManage || (role !== null && workflow.recordPermissions.create.includes(role)),
       canUpdate: canManage || (role !== null && workflow.recordPermissions.update.includes(role)),
       canDelete: canManage || (role !== null && workflow.recordPermissions.delete.includes(role)),
@@ -486,6 +487,7 @@ app.post('/api/modules', requireAuth, async (req, res) => {
     color: module.color,
     active: true,
     canManage: true,
+    canSubscribe: false,
     canOpen: true,
     canCreate: true,
     canUpdate: true,
@@ -544,7 +546,7 @@ function canAccessModuleData(user: AuthUser, module: { scope: string; tenantId: 
 }
 
 async function hasModuleAccess(user: AuthUser, module: { id: string; adminUserId: string | null }) {
-  if (user.role === RoleCode.SUPER_ADMIN) return true;
+  if (user.role === RoleCode.SUPER_ADMIN || isModuleAdmin(user, module)) return true;
   const subscription = await prisma.userModuleSubscription.findUnique({
     where: {
       tenantId_userId_moduleId: {

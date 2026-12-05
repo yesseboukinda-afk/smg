@@ -19,6 +19,7 @@ export type ModuleItem = {
   color: string | null;
   active: boolean;
   canManage: boolean;
+  canSubscribe: boolean;
   canOpen: boolean;
   canCreate: boolean;
   canUpdate: boolean;

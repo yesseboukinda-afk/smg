@@ -7,24 +7,24 @@ import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import { z } from 'zod';
 import { randomUUID } from 'node:crypto';
-import type { RoleCode as RoleCodeType } from './generated/prisma/enums.js';
+import type { RoleCode as RoleCodeType } from './generated/prisma/enums.cjs';
 import { PrismaPg } from '@prisma/adapter-pg';
 
-type GeneratedClientModule = typeof import('./generated/prisma/client.js');
+type GeneratedClientModule = typeof import('./generated/prisma/client.cjs');
 type RuntimeClientModule = {
   PrismaClient?: GeneratedClientModule['PrismaClient'];
   default?: { PrismaClient?: GeneratedClientModule['PrismaClient'] };
 };
-const generatedClientModule: RuntimeClientModule = await import('./generated/prisma/client.js');
+const generatedClientModule: RuntimeClientModule = await import('./generated/prisma/client.cjs');
 const PrismaClient = generatedClientModule.PrismaClient ?? generatedClientModule.default?.PrismaClient;
 if (!PrismaClient) throw new Error('Generated Prisma client does not expose PrismaClient');
 
-type GeneratedEnumsModule = typeof import('./generated/prisma/enums.js');
+type GeneratedEnumsModule = typeof import('./generated/prisma/enums.cjs');
 type RuntimeEnumsModule = {
   RoleCode?: GeneratedEnumsModule['RoleCode'];
   default?: { RoleCode?: GeneratedEnumsModule['RoleCode'] };
 };
-const generatedEnumsModule: RuntimeEnumsModule = await import('./generated/prisma/enums.js');
+const generatedEnumsModule: RuntimeEnumsModule = await import('./generated/prisma/enums.cjs');
 function requireGeneratedExport<T>(value: T | undefined, name: string): T {
   if (value === undefined) throw new Error(`Generated Prisma module does not expose ${name}`);
   return value;

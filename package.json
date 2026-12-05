@@ -1,7 +1,6 @@
 {
   "name": "smg-saas",
   "private": true,
-  "type": "module",
   "workspaces": [
     "apps/*",
     "packages/*"

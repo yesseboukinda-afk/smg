@@ -4,6 +4,7 @@
     "api": {
       "root": "apps/api",
       "framework": "express",
+      "entrypoint": "src/server.mts",
       "buildCommand": "npm run prisma:generate && npm run build"
     },
     "web": {
